@@ -13,11 +13,39 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Run Gitleaks
-        uses: gitleaks/gitleaks-action@v2
+      # Not gitleaks-action: it needs a paid license for private repositories
+      # of an organization. The program itself is free.
+      - name: Install Gitleaks
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GITLEAKS_LICENSE: ${{ secrets.GITLEAKS_LICENSE }}
+          VERSION: 8.30.1
+          # From gitleaks_<version>_checksums.txt of the same release
+          SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+        run: |
+          archive="${RUNNER_TEMP}/gitleaks.tar.gz"
+          curl -fsSL --retry 3 -o "${archive}" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${VERSION}/gitleaks_${VERSION}_linux_x64.tar.gz"
+          echo "${SHA256}  ${archive}" | sha256sum --check
+          tar -xzf "${archive}" -C "${RUNNER_TEMP}" gitleaks
+
+      # Only new commits: an old secret stays in the history even after it is
+      # replaced, so a scan of the whole history would always fail.
+      - name: Scan new commits
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
+            commits="${BASE}..${HEAD}"
+          elif [ "${GITHUB_REF_NAME}" != "${DEFAULT_BRANCH}" ]; then
+            # The first push of a branch has no previous commit
+            commits="origin/${DEFAULT_BRANCH}..${HEAD}"
+          else
+            commits="${HEAD}"
+          fi
+          count="$(git rev-list --count "${commits}")"
+          echo "Commits to scan: ${count} (${commits})"
+          "${RUNNER_TEMP}/gitleaks" git --redact --verbose --no-banner --log-opts="${commits}" .
 
   vulnerability-scan:
     name: Dependency & FS Scan
